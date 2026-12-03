@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: 2026 Dringaling
+# SPDX-License-Identifier: MPL-2.0
+
+name: Reusable Release Builder
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag in Dringaling/pnix (e.g. v0.1.0)"
+        required: true
+        type: string
+      profiles_tag:
+        description: "Release tag in Dringaling/pnix-profiles (defaults to tag)"
+        required: false
+        default: ""
+        type: string
+      arch:
+        description: "Target architecture (x86_64 | aarch64 | all)"
+        required: false
+        default: "x86_64"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-draft-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone repositories (SHA-256 native)
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PROFILES_TAG: ${{ inputs.profiles_tag }}
+        run: |
+          set -euo pipefail
+          git --version
+          PROFILES_TAG="${INPUT_PROFILES_TAG:-$INPUT_TAG}"
+          echo "PROFILES_TAG=${PROFILES_TAG}" >> "$GITHUB_ENV"
+
+          git clone --depth=1 https://github.com/Dringaling/pnix-installer.git installer
+          git clone https://github.com/Dringaling/pnix.git cores
+          git clone https://github.com/Dringaling/pnix-profiles.git profiles
+
+      - name: Build reproducible release archives
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          bash installer/build-release.sh \
+            --cores-repo ./cores \
+            --cores-tag "$INPUT_TAG" \
+            --profiles-repo ./profiles \
+            --profiles-tag "$PROFILES_TAG" \
+            --arch "$INPUT_ARCH" \
+            --fetch-vendor \
+            --out ./dist
+          (cd dist && sha256sum -c ./*.sha256)
+
+      - name: Create or update Draft Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$INPUT_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$INPUT_TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$INPUT_TAG" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "pnix ${INPUT_TAG}" \
+              --draft \
+              --generate-notes
+          fi

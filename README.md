@@ -1,0 +1,90 @@
+<!-- SPDX-FileCopyrightText: 2026 Dringaling -->
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+
+# pnix-installer
+
+Release packaging and one-command installer for [pnix](https://github.com/Dringaling/pnix).
+
+## Quick install (user-space, no sudo)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Dringaling/pnix-installer/main/pnix-install.sh | bash
+```
+
+By default, `pnix-install.sh`:
+
+1. Queries the latest release of `Dringaling/pnix`.
+2. Downloads both `pnix-cores-<version>-<arch>.tar.gz` and `pnix-profiles-<version>.tar.gz` plus their `.sha256` checksums.
+3. Verifies SHA-256 digests and archive path prefixes before unpacking.
+4. Installs `pnix` under `~/.local/share/pnix/{cores,pnix-profiles}` and creates command symlinks in `~/.local/bin` via `cores/install.sh --user`.
+5. Prompts for display language (`en` / `vi`) and default editor on `/dev/tty` during a fresh install.
+
+### Installer options
+
+```sh
+# Pin a specific version or pre-set language/editor without prompting:
+curl -fsSL https://raw.githubusercontent.com/Dringaling/pnix-installer/main/pnix-install.sh \
+  | bash -s -- --version v0.1.0 --lang vi --editor @bundled
+
+# Non-interactive install:
+curl -fsSL https://raw.githubusercontent.com/Dringaling/pnix-installer/main/pnix-install.sh \
+  | bash -s -- --no-prompt
+
+# System-wide install (/usr/local/share/pnix and /usr/local/bin):
+curl -fsSL https://raw.githubusercontent.com/Dringaling/pnix-installer/main/pnix-install.sh \
+  | sudo bash -s -- --system
+```
+
+### Upgrading & uninstalling
+
+- **Upgrade:** re-run `pnix-install.sh`. Existing user profiles (`pnix-profiles/local/`), active settings (`.pnix.local.config`), and state (`~/.local/pnix/`) are preserved automatically; `cores.prev/` keeps the previous release for rollback. *(Note: `pnix-update` only fast-forwards git checkouts; tarball installations upgrade by re-running `pnix-install.sh`.)*
+- **Uninstall:**
+  ```sh
+  ~/.local/share/pnix/cores/uninstall.sh --user
+  rm -rf ~/.local/share/pnix
+  ```
+
+### Environment variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PNIX_RELEASE_REPO` | `Dringaling/pnix` | GitHub `owner/repo` hosting releases |
+| `PNIX_RELEASE_BASE_URL` | `https://github.com/<repo>/releases/download` | Mirror or local `file://` release base URL |
+| `PNIX_RELEASE_API_URL` | `https://api.github.com/repos/<repo>/releases/latest` | Endpoint returning latest release JSON |
+| `PNIX_INSTALL_ROOT` | `~/.local/share/pnix` (or `${PREFIX}/share/pnix`) | Target directory holding `cores/` and `pnix-profiles/` |
+| `PNIX_NO_PROMPT` | `0` | Set `1` to disable all interactive prompts |
+
+---
+
+## Release packaging (`build-release.sh`)
+
+Maintainers cut a release by tagging `Dringaling/pnix-profiles` **first**, then tagging `Dringaling/pnix` with the same `v<major>.<minor>.<patch>` tag:
+
+```sh
+git -C pnix-profiles tag -a v0.1.0 -m "pnix-profiles v0.1.0"
+git -C pnix-profiles push origin v0.1.0
+
+git -C pnix-cores tag -a v0.1.0 -m "pnix v0.1.0"
+git -C pnix-cores push origin v0.1.0
+```
+
+Pushing a `v*` tag to `Dringaling/pnix` triggers `.github/workflows/release-reusable.yml`, which fetches and verifies pinned vendor binaries (`vendor-lock.tsv`), builds reproducible tarballs + `.sha256` files, and creates a **Draft Release** on `Dringaling/pnix` for manual review before publishing.
+
+To build release artifacts locally:
+
+```sh
+./build-release.sh \
+  --cores-repo ../pnix-cores \
+  --cores-tag v0.1.0 \
+  --profiles-repo ../pnix-profiles \
+  --profiles-tag v0.1.0 \
+  --arch x86_64 \
+  --out ./dist
+```
+
+## Development & tests
+
+```sh
+make test   # bats tests/
+make lint   # shfmt -d + shellcheck -x
+```

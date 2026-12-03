@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Dringaling
+# SPDX-License-Identifier: MPL-2.0
+# Pinned upstream vendor binaries for pnix release archives.
+# Columns (tab-separated):
+# tool	arch	version	archive_sha256	binary_sha256	member	url
+gum	x86_64	2.0.2	d842e06d93dbed90af48cb8dd10698db6f22e331fc40346bb37bbc753109edc2	279fb12ba05ebfec7ef77707c3874800b42acdc4d62f83d854b780d91db5e034	gum_2.0.2_Linux_x86_64/gum	https://github.com/charmbracelet/gum/releases/download/v2.0.2/gum_2.0.2_Linux_x86_64.tar.gz
+fzf	x86_64	0.75.0	0d6640f83582d991cf429754baad64b07e3a4e439a6019670f4b91da1314141c	2d70610518863239656b5cafdeea3c1af93e3a0bb8d584aeb1bb090157eec27b	fzf	https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-linux_amd64.tar.gz
+micro	x86_64	2.0.15	267d238eac1e26ed053d13d4d48bd421b87f9eb538b604f0b2f74a85598b6cc2	2027f2e4698fa4e826523ad16b95c724bf808de479f10ec769cdd200437701b3	micro-2.0.15/micro	https://github.com/zyedidia/micro/releases/download/v2.0.15/micro-2.0.15-linux64-static.tar.gz

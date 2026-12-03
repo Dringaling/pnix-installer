@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Dringaling
+# SPDX-License-Identifier: MPL-2.0
+
+.PHONY: all test lint
+
+all:
+	@echo "Targets: make test | make lint"
+
+test:
+	@bats tests/
+
+lint:
+	@shfmt -d build-release.sh pnix-install.sh tests/*.bats
+	@shellcheck -x build-release.sh pnix-install.sh
