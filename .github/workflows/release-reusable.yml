@@ -20,6 +20,10 @@ on:
         required: false
         default: "x86_64"
         type: string
+    secrets:
+      PNIX_CORES_READ:
+        description: "Optional PAT with read access to private Dringaling/pnix before going public"
+        required: false
 
 permissions:
   contents: write
@@ -32,17 +36,53 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_PROFILES_TAG: ${{ inputs.profiles_tag }}
+          PNIX_CORES_READ: ${{ secrets.PNIX_CORES_READ }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git --version
           PROFILES_TAG="${INPUT_PROFILES_TAG:-$INPUT_TAG}"
           echo "PROFILES_TAG=${PROFILES_TAG}" >> "$GITHUB_ENV"
 
-          git clone --depth=1 https://github.com/Dringaling/pnix-installer.git installer
-          git clone https://github.com/Dringaling/pnix.git cores
-          git clone https://github.com/Dringaling/pnix-profiles.git profiles
+          # Helper: clone a repo + fetch a specific tag using optional token auth
+          # via transient extraheader (never written to .git/config or archives).
+          clone_with_tag() {
+            local url="$1" dest="$2" tag="$3" token="${4:-}"
+            local -a auth=()
+            if [ -n "$token" ]; then
+              local b64
+              b64="$(printf 'x-access-token:%s' "$token" | base64 -w 0)"
+              auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${b64}")
+            fi
+            rm -rf "$dest"
+            GIT_TERMINAL_PROMPT=0 git "${auth[@]}" clone --depth=1 "$url" "$dest"
+            GIT_TERMINAL_PROMPT=0 git "${auth[@]}" -C "$dest" fetch --depth=1 origin "refs/tags/${tag}:refs/tags/${tag}"
+          }
 
-      - name: Build reproducible release archives
+          GIT_TERMINAL_PROMPT=0 git clone --depth=1 https://github.com/Dringaling/pnix-installer.git installer
+
+          # Prefer PNIX_CORES_READ when configured; otherwise clone publicly as normal
+          # (with GITHUB_TOKEN fallback if called from private Dringaling/pnix).
+          if [ -n "${PNIX_CORES_READ:-}" ]; then
+            clone_with_tag "https://github.com/Dringaling/pnix.git" cores "$INPUT_TAG" "$PNIX_CORES_READ"
+          elif ! clone_with_tag "https://github.com/Dringaling/pnix.git" cores "$INPUT_TAG" ""; then
+            if [ "${GITHUB_REPOSITORY:-}" = "Dringaling/pnix" ] && [ -n "${GH_TOKEN:-}" ]; then
+              clone_with_tag "https://github.com/Dringaling/pnix.git" cores "$INPUT_TAG" "$GH_TOKEN"
+            else
+              exit 1
+            fi
+          fi
+
+          # Clone pnix-profiles publicly first; retry with PNIX_CORES_READ if private.
+          if ! clone_with_tag "https://github.com/Dringaling/pnix-profiles.git" profiles "$PROFILES_TAG" ""; then
+            if [ -n "${PNIX_CORES_READ:-}" ]; then
+              clone_with_tag "https://github.com/Dringaling/pnix-profiles.git" profiles "$PROFILES_TAG" "$PNIX_CORES_READ"
+            else
+              exit 1
+            fi
+          fi
+
+      - name: Build reproducible release archives and notes
         env:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_ARCH: ${{ inputs.arch }}
@@ -58,6 +98,13 @@ jobs:
             --out ./dist
           (cd dist && sha256sum -c ./*.sha256)
 
+          bash installer/build-release-notes.sh \
+            --cores-tag "$INPUT_TAG" \
+            --profiles-tag "$PROFILES_TAG" \
+            --cores-changelog ./cores/CHANGELOG.md \
+            --profiles-changelog ./profiles/CHANGELOG.md \
+            --out ./dist/RELEASE-NOTES.md
+
       - name: Create or update Draft Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -65,11 +112,12 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$INPUT_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$INPUT_TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$INPUT_TAG" dist/*.tar.gz dist/*.sha256 --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$INPUT_TAG" --notes-file dist/RELEASE-NOTES.md --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$INPUT_TAG" dist/* \
+            gh release create "$INPUT_TAG" dist/*.tar.gz dist/*.sha256 \
               --repo "$GITHUB_REPOSITORY" \
               --title "pnix ${INPUT_TAG}" \
               --draft \
-              --generate-notes
+              --notes-file dist/RELEASE-NOTES.md
           fi

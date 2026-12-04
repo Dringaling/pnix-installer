@@ -10,5 +10,5 @@ test:
 	@bats tests/
 
 lint:
-	@shfmt -d build-release.sh pnix-install.sh tests/*.bats
-	@shellcheck -x build-release.sh pnix-install.sh
+	@shfmt -d build-release.sh build-release-notes.sh pnix-install.sh tests/*.bats
+	@shellcheck -x build-release.sh build-release-notes.sh pnix-install.sh

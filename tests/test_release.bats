@@ -367,3 +367,117 @@ setup() {
 	grep -qx "upstream=https://github.com/Dringaling/pnix-profiles.git" \
 		"${punpack}/pnix-profiles-0.1.0/MANIFEST"
 }
+
+@test "release-notes: merges cores and profiles CHANGELOG sections when both match" {
+	local c_log="${BATS_TEST_TMPDIR}/cores-CHANGELOG.md"
+	local p_log="${BATS_TEST_TMPDIR}/profiles-CHANGELOG.md"
+	local out="${BATS_TEST_TMPDIR}/RELEASE-NOTES.md"
+	cat >"$c_log" <<'EOF'
+# Changelog
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-05
+
+### Added
+- Core CLI commands.
+EOF
+	cat >"$p_log" <<'EOF'
+# Changelog
+
+## [0.1.0] - 2026-12-05
+
+### Added
+- 28 Void Linux profiles.
+EOF
+	run bash "${INSTALLER_ROOT}/build-release-notes.sh" \
+		--cores-tag v0.1.0 \
+		--profiles-tag v0.1.0 \
+		--cores-changelog "$c_log" \
+		--profiles-changelog "$p_log" \
+		--out "$out"
+	[ "$status" -eq 0 ]
+	grep -q '## Core (`pnix-cores`)' "$out"
+	grep -q 'Core CLI commands\.' "$out"
+	grep -q '## Profiles (`pnix-profiles`)' "$out"
+	grep -q '28 Void Linux profiles\.' "$out"
+	grep -q -- '--version v0.1.0' "$out"
+}
+
+@test "release-notes: omits Profiles section when profiles changelog has no entry for release" {
+	local c_log="${BATS_TEST_TMPDIR}/cores-CHANGELOG.md"
+	local p_log="${BATS_TEST_TMPDIR}/profiles-CHANGELOG.md"
+	cat >"$c_log" <<'EOF'
+## [0.1.1] - 2026-12-06
+
+### Fixed
+- Hotfix in installer.
+EOF
+	cat >"$p_log" <<'EOF'
+## [0.1.0] - 2026-12-05
+
+### Added
+- Initial profiles.
+EOF
+	run bash "${INSTALLER_ROOT}/build-release-notes.sh" \
+		--cores-tag v0.1.1 \
+		--profiles-tag v0.1.1 \
+		--cores-changelog "$c_log" \
+		--profiles-changelog "$p_log"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *'Hotfix in installer.'* ]]
+	[[ "$output" != *'## Profiles (`pnix-profiles`)'* ]]
+	[[ "$output" == *'*(unchanged)*'* ]]
+}
+
+@test "release-notes: cores-only hotfix reusing older profiles tag omits Profiles section unless forced" {
+	local c_log="${BATS_TEST_TMPDIR}/cores-CHANGELOG.md"
+	local p_log="${BATS_TEST_TMPDIR}/profiles-CHANGELOG.md"
+	cat >"$c_log" <<'EOF'
+## [0.1.1] - 2026-12-06
+
+### Fixed
+- Core bugfix only.
+EOF
+	cat >"$p_log" <<'EOF'
+## [0.1.0] - 2026-12-05
+
+### Added
+- Initial profiles.
+EOF
+	run bash "${INSTALLER_ROOT}/build-release-notes.sh" \
+		--cores-tag v0.1.1 \
+		--profiles-tag v0.1.0 \
+		--cores-changelog "$c_log" \
+		--profiles-changelog "$p_log"
+	[ "$status" -eq 0 ]
+	[[ "$output" != *'Initial profiles.'* ]]
+	[[ "$output" == *'`v0.1.0` *(unchanged)*'* ]]
+
+	run bash "${INSTALLER_ROOT}/build-release-notes.sh" \
+		--cores-tag v0.1.1 \
+		--profiles-tag v0.1.0 \
+		--cores-changelog "$c_log" \
+		--profiles-changelog "$p_log" \
+		--include-profiles-notes
+	[ "$status" -eq 0 ]
+	[[ "$output" == *'## Profiles (`pnix-profiles`)'* ]]
+	[[ "$output" == *'Initial profiles.'* ]]
+}
+
+@test "release-notes: extracts real v0.1.0 entries from sibling cores and profiles repos" {
+	local cores_cl="${INSTALLER_ROOT}/../pnix-cores/CHANGELOG.md"
+	local prof_cl="${INSTALLER_ROOT}/../pnix-profiles/CHANGELOG.md"
+	[ -f "$cores_cl" ] || skip "sibling pnix-cores/CHANGELOG.md not present"
+	[ -f "$prof_cl" ] || skip "sibling pnix-profiles/CHANGELOG.md not present"
+	run bash "${INSTALLER_ROOT}/build-release-notes.sh" \
+		--cores-tag v0.1.0 \
+		--profiles-tag v0.1.0 \
+		--cores-changelog "$cores_cl" \
+		--profiles-changelog "$prof_cl"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *'# pnix v0.1.0'* ]]
+	[[ "$output" == *'## Core (`pnix-cores`)'* ]]
+	[[ "$output" == *'## Profiles (`pnix-profiles`)'* ]]
+	[[ "$output" == *'28 curated Void Linux'* ]]
+}
