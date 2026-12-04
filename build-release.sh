@@ -204,6 +204,64 @@ stage_vendor_for_arch() {
     chmod 0755 "${dest_root}/vendor/${tool}/${target_arch}/${tool}"
     printf '%s=%s sha256=%s\n' "$tool" "$ver" "$actual_sha" >> "$manifest_out"
   done
+
+  stage_vendor_fonts "$dest_root" "$manifest_out"
+}
+
+# Stage arch-independent vendored fonts (arch=noarch in vendor-lock.tsv) when
+# pinned in vendor-lock.tsv and present locally (or fetched with --fetch-vendor).
+stage_vendor_fonts() {
+  local dest_root="$1" manifest_out="$2"
+  local tool arch ver archive_sha file_sha member url base src_file actual_sha dl_dir dl_file
+  [ -f "$VENDOR_LOCK" ] || return 0
+  while IFS=$'\t' read -r tool arch ver archive_sha file_sha member url; do
+    case "$tool" in
+      '' | '#'*) continue ;;
+    esac
+    [ "$arch" = "noarch" ] || continue
+    base="$(basename "$member")"
+    if [ "$FETCH_VENDOR" -eq 1 ]; then
+      dl_dir="${TMP_WORK}/dl-noarch-${tool}"
+      mkdir -p "$dl_dir"
+      dl_file="${dl_dir}/download"
+      log_info "Fetching font ${tool} ${ver} from ${url}"
+      if ! curl -fsSL "$url" -o "$dl_file"; then
+        log_err "Failed to download font ${tool} from ${url}"
+        return 1
+      fi
+      actual_sha="$(sha256_file "$dl_file")"
+      if [ "$actual_sha" != "$archive_sha" ]; then
+        log_err "Archive SHA-256 mismatch for ${tool}: expected ${archive_sha}, got ${actual_sha}"
+        return 1
+      fi
+      case "$url" in
+        *.zip)
+          if command -v unzip > /dev/null 2>&1; then
+            unzip -o -q -j "$dl_file" "$member" -d "$dl_dir"
+          else
+            python3 -c 'import sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); open(sys.argv[3],"wb").write(z.read(sys.argv[2]))' \
+              "$dl_file" "$member" "${dl_dir}/${base}"
+          fi
+          src_file="${dl_dir}/${base}"
+          ;;
+        *)
+          src_file="$dl_file"
+          ;;
+      esac
+    else
+      src_file="${VENDOR_DIR}/fonts/${base}"
+      [ -f "$src_file" ] || continue
+    fi
+    actual_sha="$(sha256_file "$src_file")"
+    if [ "$actual_sha" != "$file_sha" ]; then
+      log_err "Font SHA-256 mismatch for ${tool}: expected ${file_sha}, got ${actual_sha}"
+      return 1
+    fi
+    mkdir -p "${dest_root}/vendor/fonts"
+    cp -- "$src_file" "${dest_root}/vendor/fonts/${base}"
+    chmod 0644 "${dest_root}/vendor/fonts/${base}"
+    printf 'font_%s=%s sha256=%s\n' "$tool" "$ver" "$actual_sha" >> "$manifest_out"
+  done < "$VENDOR_LOCK"
 }
 
 build_cores_for_arch() {
@@ -267,6 +325,7 @@ build_profiles() {
     printf 'tag=%s\n' "$PROFILES_TAG"
     printf 'commit=%s\n' "$commit_sha"
     printf 'commit_date=%s\n' "$commit_date"
+    printf 'upstream=%s\n' "${PNIX_PROFILES_UPSTREAM_URL:-https://github.com/Dringaling/pnix-profiles.git}"
   } > "${stage_dir}/${prefix}/MANIFEST"
   chmod 0644 "${stage_dir}/${prefix}/MANIFEST"
 

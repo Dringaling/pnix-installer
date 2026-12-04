@@ -361,4 +361,9 @@ setup() {
 	tar -tzf "$ptar" | grep -qx "pnix-profiles-0.1.0/MANIFEST"
 	tar -tzf "$ptar" | grep -qx "pnix-profiles-0.1.0/pnix.fzf.conf"
 	tar -tzf "$ptar" | grep -qx "pnix-profiles-0.1.0/cached_profiles/void/office/office.conf"
+	local punpack="${BATS_TEST_TMPDIR}/unpack-profiles"
+	mkdir -p "$punpack"
+	tar -xzf "$ptar" -C "$punpack"
+	grep -qx "upstream=https://github.com/Dringaling/pnix-profiles.git" \
+		"${punpack}/pnix-profiles-0.1.0/MANIFEST"
 }

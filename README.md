@@ -37,7 +37,7 @@ curl -fsSL https://raw.githubusercontent.com/Dringaling/pnix-installer/main/pnix
 
 ### Upgrading & uninstalling
 
-- **Upgrade:** re-run `pnix-install.sh`. Existing user profiles (`pnix-profiles/local/`), active settings (`.pnix.local.config`), and state (`~/.local/pnix/`) are preserved automatically; `cores.prev/` keeps the previous release for rollback. *(Note: `pnix-update` only fast-forwards git checkouts; tarball installations upgrade by re-running `pnix-install.sh`.)*
+- **Upgrade:** run `pnix-update` (which checks GitHub Releases and verifies `.sha256` automatically on tarball installations) or re-run `pnix-install.sh`. Existing user profiles (`pnix-profiles/local/`), active settings (`.pnix.local.config`), and state (`~/.local/pnix/`) are preserved automatically; `cores.prev/` keeps the previous release for rollback.
 - **Uninstall:**
   ```sh
   ~/.local/share/pnix/cores/uninstall.sh --user
