@@ -19,6 +19,9 @@ ALLOW_DIRTY=0
 
 REQUIRED_TOOLS=(gum fzf micro)
 ALL_CANDIDATE_ARCHES=(x86_64 aarch64)
+BUILT_ARCHES=()
+CORES_EPOCH=0
+PROFILES_EPOCH=0
 TMP_WORK=""
 
 cleanup() {
@@ -274,6 +277,7 @@ build_cores_for_arch() {
 
   commit_sha="$(git -C "$CORES_REPO" rev-parse "${CORES_TAG}^{commit}")"
   commit_epoch="$(git -C "$CORES_REPO" show -s --format=%ct "$commit_sha")"
+  CORES_EPOCH="$commit_epoch"
   commit_date="$(TZ=UTC git -C "$CORES_REPO" show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$commit_sha")"
 
   rm -rf "$stage_dir"
@@ -300,6 +304,7 @@ build_cores_for_arch() {
 
   out_tar="${OUT_DIR}/pnix-cores-${ver}-${target_arch}.tar.gz"
   write_reproducible_tar "$stage_dir" "$prefix" "$commit_epoch" "$out_tar"
+  BUILT_ARCHES+=("$target_arch")
 }
 
 build_profiles() {
@@ -310,6 +315,7 @@ build_profiles() {
 
   commit_sha="$(git -C "$PROFILES_REPO" rev-parse "${PROFILES_TAG}^{commit}")"
   commit_epoch="$(git -C "$PROFILES_REPO" show -s --format=%ct "$commit_sha")"
+  PROFILES_EPOCH="$commit_epoch"
   commit_date="$(TZ=UTC git -C "$PROFILES_REPO" show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$commit_sha")"
 
   rm -rf "$stage_dir"
@@ -331,6 +337,50 @@ build_profiles() {
 
   out_tar="${OUT_DIR}/pnix-profiles-${ver}.tar.gz"
   write_reproducible_tar "$stage_dir" "$prefix" "$commit_epoch" "$out_tar"
+}
+
+# Build an all-in-one tarball containing cores/, sibling pnix-profiles/, and
+# top-level install.sh / uninstall.sh wrappers for easy manual offline installs.
+build_bundle_for_arch() {
+  local target_arch="$1"
+  local cores_ver="${CORES_TAG#v}"
+  local profiles_ver="${PROFILES_TAG#v}"
+  local prefix="pnix-${cores_ver}"
+  local stage_dir="${TMP_WORK}/stage-bundle-${target_arch}"
+  local bundle_root="${stage_dir}/${prefix}"
+  local bundle_epoch="$CORES_EPOCH" out_tar
+
+  if [ "$PROFILES_EPOCH" -gt "$bundle_epoch" ]; then
+    bundle_epoch="$PROFILES_EPOCH"
+  fi
+
+  rm -rf "$stage_dir"
+  mkdir -p "$bundle_root"
+  cp -a "${TMP_WORK}/stage-cores-${target_arch}/pnix-cores-${cores_ver}" "${bundle_root}/cores"
+  cp -a "${TMP_WORK}/stage-profiles/pnix-profiles-${profiles_ver}" "${bundle_root}/pnix-profiles"
+
+  cat > "${bundle_root}/install.sh" << 'EOF'
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Dringaling
+# SPDX-License-Identifier: MPL-2.0
+set -Eeuo pipefail
+DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec bash "${DIR}/cores/install.sh" "$@"
+EOF
+  chmod 0755 "${bundle_root}/install.sh"
+
+  cat > "${bundle_root}/uninstall.sh" << 'EOF'
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Dringaling
+# SPDX-License-Identifier: MPL-2.0
+set -Eeuo pipefail
+DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec bash "${DIR}/cores/uninstall.sh" "$@"
+EOF
+  chmod 0755 "${bundle_root}/uninstall.sh"
+
+  out_tar="${OUT_DIR}/pnix-${cores_ver}-${target_arch}.tar.gz"
+  write_reproducible_tar "$stage_dir" "$prefix" "$bundle_epoch" "$out_tar"
 }
 
 while [ "$#" -gt 0 ]; do
@@ -472,4 +522,7 @@ fi
 
 if [ -n "$PROFILES_TAG" ]; then
   build_profiles
+  for built_arch in "${BUILT_ARCHES[@]}"; do
+    build_bundle_for_arch "$built_arch"
+  done
 fi

@@ -177,7 +177,7 @@ render_notes() {
   printf '```sh\n'
   printf 'curl -fsSL https://raw.githubusercontent.com/Dringaling/pnix-installer/main/pnix-install.sh | bash -s -- --version %s\n' "$CORES_TAG"
   printf '```\n\n'
-  printf 'Verify downloaded archives with `sha256sum -c *.sha256`.\n'
+  printf 'Or download the all-in-one bundle `pnix-%s-<arch>.tar.gz`, verify with `sha256sum -c *.sha256`, extract into `~/.local/share/pnix` (`--strip-components=1`), and run `~/.local/share/pnix/install.sh`.\n' "${CORES_TAG#v}"
 }
 
 if [ -n "$OUT_FILE" ]; then

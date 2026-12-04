@@ -481,3 +481,39 @@ EOF
 	[[ "$output" == *'## Profiles (`pnix-profiles`)'* ]]
 	[[ "$output" == *'28 curated Void Linux'* ]]
 }
+
+@test "release: --profiles-tag also produces reproducible all-in-one pnix-<ver>-<arch>.tar.gz bundle" {
+	run bash "$BUILD_BIN" \
+		--cores-repo "$CORES" \
+		--cores-tag v0.1.0 \
+		--profiles-repo "$PROFILES" \
+		--profiles-tag v0.1.0 \
+		--arch x86_64 \
+		--vendor-dir "$VENDOR" \
+		--vendor-lock "$LOCK" \
+		--out "$DIST"
+	[ "$status" -eq 0 ]
+	local bundle="${DIST}/pnix-0.1.0-x86_64.tar.gz"
+	[ -f "$bundle" ]
+	[ -f "${bundle}.sha256" ]
+	run bash -c 'cd "$1" && sha256sum -c pnix-0.1.0-x86_64.tar.gz.sha256' _ "$DIST"
+	[ "$status" -eq 0 ]
+	tar -tzf "$bundle" | grep -qx "pnix-0.1.0/install.sh"
+	tar -tzf "$bundle" | grep -qx "pnix-0.1.0/uninstall.sh"
+	tar -tzf "$bundle" | grep -qx "pnix-0.1.0/cores/MANIFEST"
+	tar -tzf "$bundle" | grep -qx "pnix-0.1.0/pnix-profiles/MANIFEST"
+	tar -tzf "$bundle" | grep -qx "pnix-0.1.0/pnix-profiles/cached_profiles/void/office/office.conf"
+
+	local dist2="${BATS_TEST_TMPDIR}/dist2"
+	run bash "$BUILD_BIN" \
+		--cores-repo "$CORES" \
+		--cores-tag v0.1.0 \
+		--profiles-repo "$PROFILES" \
+		--profiles-tag v0.1.0 \
+		--arch x86_64 \
+		--vendor-dir "$VENDOR" \
+		--vendor-lock "$LOCK" \
+		--out "$dist2"
+	[ "$status" -eq 0 ]
+	[ "$(sha256sum "$bundle" | awk '{print $1}')" = "$(sha256sum "${dist2}/pnix-0.1.0-x86_64.tar.gz" | awk '{print $1}')" ]
+}

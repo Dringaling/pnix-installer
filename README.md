@@ -68,7 +68,7 @@ git -C pnix-cores tag -a v0.1.0 -m "pnix v0.1.0"
 git -C pnix-cores push origin v0.1.0
 ```
 
-Pushing a `v*` tag to `Dringaling/pnix` triggers `.github/workflows/release-reusable.yml`, which fetches and verifies pinned vendor binaries (`vendor-lock.tsv`), builds reproducible tarballs + `.sha256` files, and creates a **Draft Release** on `Dringaling/pnix` for manual review before publishing.
+Pushing a `v*` tag to `Dringaling/pnix` triggers `.github/workflows/release-reusable.yml`, which fetches and verifies pinned vendor binaries (`vendor-lock.tsv`), builds reproducible tarballs + `.sha256` files (`pnix-cores-<ver>-<arch>.tar.gz`, `pnix-profiles-<ver>.tar.gz`, and the all-in-one manual bundle `pnix-<ver>-<arch>.tar.gz`), merges `CHANGELOG.md` via `build-release-notes.sh`, and creates a **Draft Release** on `Dringaling/pnix` for manual review before publishing.
 
 To build release artifacts locally:
 
