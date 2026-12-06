@@ -100,30 +100,27 @@ EOF
 	grep -qx "version=0.1.0" "${HOME}/.local/share/pnix/cores/MANIFEST"
 }
 
-@test "installer: forwards --user, --no-rc, --lang, and --editor to cores/install.sh" {
+@test "installer: forwards --no-rc, --lang, and --editor to cores/install.sh" {
 	run bash "$INSTALLER_BIN" --version v0.1.0 --arch x86_64 --no-rc --lang vi --editor @bundled
 	[ "$status" -eq 0 ]
-	grep -q -- "--user" "$INSTALL_LOG"
 	grep -q -- "--no-rc" "$INSTALL_LOG"
 	grep -q -- "--lang vi" "$INSTALL_LOG"
 	grep -q -- "--editor @bundled" "$INSTALL_LOG"
 }
 
-@test "installer: --system fails early when non-root and prints sudo hint" {
+@test "installer: --system and --prefix are rejected cleanly" {
 	PNIX_FAKE_UID=1000 run bash "$INSTALLER_BIN" --system --version v0.1.0 --arch x86_64
-	[ "$status" -ne 0 ]
-	[[ "$output" == *"sudo"* ]]
+	[ "$status" -eq 2 ]
+	[[ "$output" == *"--system"* ]]
 	[ ! -d "${HOME}/.local/share/pnix" ]
 	[ ! -f "$INSTALL_LOG" ]
 }
 
-@test "installer: --system installs under PREFIX/share/pnix when uid is 0" {
-	local sys_prefix="${BATS_TEST_TMPDIR}/usr-local"
-	PNIX_FAKE_UID=0 run bash "$INSTALLER_BIN" --system --prefix "$sys_prefix" --version v0.1.0 --arch x86_64
-	[ "$status" -eq 0 ]
-	[ -f "${sys_prefix}/share/pnix/cores/MANIFEST" ]
-	[ -f "${sys_prefix}/share/pnix/pnix-profiles/MANIFEST" ]
-	grep -q -- "--system --prefix ${sys_prefix}" "$INSTALL_LOG"
+@test "installer: refuses to run as root unless PNIX_ALLOW_ROOT=1" {
+	PNIX_FAKE_UID=0 run bash "$INSTALLER_BIN" --version v0.1.0 --arch x86_64
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"root"* ]]
+	[ ! -d "${HOME}/.local/share/pnix" ]
 }
 
 @test "installer: --version accepts bare SemVer without leading v" {
@@ -204,9 +201,9 @@ EOF
 	grep -qx "version=0.1.0" "${HOME}/.local/share/pnix/cores.prev/MANIFEST"
 }
 
-@test "installer: upgrade preserves pnix-profiles/local/ and updates root pnix.fzf.conf" {
+@test "installer: upgrade leaves XDG local/ untouched and updates root pnix.fzf.conf" {
 	bash "$INSTALLER_BIN" --version v0.1.0 --arch x86_64
-	local local_dir="${HOME}/.local/share/pnix/pnix-profiles/local"
+	local local_dir="${HOME}/.config/pnix/local"
 	mkdir -p "${local_dir}/cached_profiles/void/custom" "${local_dir}/profiles/void"
 	printf 'NAME="custom"\n' >"${local_dir}/cached_profiles/void/custom/custom.conf"
 	ln -s "../../cached_profiles/void/custom" "${local_dir}/profiles/void/custom"
@@ -218,24 +215,26 @@ EOF
 	grep -qx "fzf_ver=0.2.0" "${HOME}/.local/share/pnix/pnix-profiles/pnix.fzf.conf"
 }
 
-@test "installer: upgrade preserves .pnix.local.config and legacy .pnix.state" {
+@test "installer: upgrade leaves XDG config and state untouched" {
 	bash "$INSTALLER_BIN" --version v0.1.0 --arch x86_64
-	printf 'PNIX_LANG=vi\n' >"${HOME}/.local/share/pnix/cores/.pnix.local.config"
-	printf 'TOKEN=deadbeef00\n' >"${HOME}/.local/share/pnix/cores/.pnix.state"
+	mkdir -p "${HOME}/.config/pnix" "${HOME}/.local/state/pnix/void"
+	printf 'PNIX_LANG=vi\n' >"${HOME}/.config/pnix/config"
+	printf 'PNIX_TOKEN=deadbeef00\n' >"${HOME}/.local/state/pnix/void/state"
 
 	run bash "$INSTALLER_BIN" --version v0.2.0 --arch x86_64
 	[ "$status" -eq 0 ]
-	grep -qx "PNIX_LANG=vi" "${HOME}/.local/share/pnix/cores/.pnix.local.config"
-	grep -qx "TOKEN=deadbeef00" "${HOME}/.local/share/pnix/cores/.pnix.state"
+	grep -qx "PNIX_LANG=vi" "${HOME}/.config/pnix/config"
+	grep -qx "PNIX_TOKEN=deadbeef00" "${HOME}/.local/state/pnix/void/state"
 }
 
-@test "installer: upgrade with existing .pnix.local.config automatically passes --no-configure" {
+@test "installer: upgrade with existing installation automatically passes --no-configure" {
 	local fake_tty="${BATS_TEST_TMPDIR}/fake-tty"
 	printf '\n' >"$fake_tty"
 	export PNIX_TTY_PATH="$fake_tty"
 
 	bash "$INSTALLER_BIN" --version v0.1.0 --arch x86_64
-	printf 'PNIX_LANG=vi\n' >"${HOME}/.local/share/pnix/cores/.pnix.local.config"
+	mkdir -p "${HOME}/.config/pnix"
+	printf 'PNIX_LANG=vi\n' >"${HOME}/.config/pnix/config"
 	: >"$INSTALL_LOG"
 
 	run bash "$INSTALLER_BIN" --version v0.2.0 --arch x86_64
@@ -255,7 +254,6 @@ EOF
 @test "installer: missing TTY falls back cleanly to non-interactive user install" {
 	PNIX_TTY_PATH="${BATS_TEST_TMPDIR}/does-not-exist" run bash "$INSTALLER_BIN" --version v0.1.0 --arch x86_64
 	[ "$status" -eq 0 ]
-	grep -q -- "--user" "$INSTALL_LOG"
 	grep -q -- "--no-prompt" "$INSTALL_LOG"
 }
 

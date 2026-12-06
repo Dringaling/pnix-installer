@@ -16,8 +16,8 @@ By default, `pnix-install.sh`:
 1. Queries the latest release of `Dringaling/pnix`.
 2. Downloads both `pnix-cores-<version>-<arch>.tar.gz` and `pnix-profiles-<version>.tar.gz` plus their `.sha256` checksums.
 3. Verifies SHA-256 digests and archive path prefixes before unpacking.
-4. Installs `pnix` under `~/.local/share/pnix/{cores,pnix-profiles}` and creates command symlinks in `~/.local/bin` via `cores/install.sh --user`.
-5. Prompts for display language (`en` / `vi`) and default editor on `/dev/tty` during a fresh install.
+4. Installs `pnix` under `${XDG_DATA_HOME:-~/.local/share}/pnix/{cores,pnix-profiles}` and creates command symlinks in `~/.local/bin` via `cores/install.sh`.
+5. Prompts for display language (`en` / `vi`) and default editor (saved to `~/.config/pnix/config`) on `/dev/tty` during a fresh install.
 
 ### Installer options
 
@@ -26,22 +26,18 @@ By default, `pnix-install.sh`:
 curl -fsSL https://raw.githubusercontent.com/Dringaling/pnix-installer/main/pnix-install.sh \
   | bash -s -- --version v0.1.0 --lang vi --editor @bundled
 
-# Non-interactive install:
+# Non-interactive install (with optional custom local profiles directory):
 curl -fsSL https://raw.githubusercontent.com/Dringaling/pnix-installer/main/pnix-install.sh \
-  | bash -s -- --no-prompt
-
-# System-wide install (/usr/local/share/pnix and /usr/local/bin):
-curl -fsSL https://raw.githubusercontent.com/Dringaling/pnix-installer/main/pnix-install.sh \
-  | sudo bash -s -- --system
+  | bash -s -- --no-prompt --local-dir ~/my-pnix-local
 ```
 
 ### Upgrading & uninstalling
 
-- **Upgrade:** run `pnix-update` (which checks GitHub Releases and verifies `.sha256` automatically on tarball installations) or re-run `pnix-install.sh`. Existing user profiles (`pnix-profiles/local/`), active settings (`.pnix.local.config`), and state (`~/.local/pnix/`) are preserved automatically; `cores.prev/` keeps the previous release for rollback.
+- **Upgrade:** run `pnix-update` (which checks GitHub Releases and verifies `.sha256` automatically on tarball installations) or re-run `pnix-install.sh`. Because user profiles (`~/.config/pnix/local/`), active settings (`~/.config/pnix/config`), and state (`~/.local/state/pnix/`) live outside `~/.local/share/pnix/`, upgrades replace `cores/` and `pnix-profiles/` cleanly without touching user data; `cores.prev/` keeps the previous release for rollback.
 - **Uninstall:**
   ```sh
-  ~/.local/share/pnix/cores/uninstall.sh --user
-  rm -rf ~/.local/share/pnix
+  ~/.local/share/pnix/cores/uninstall.sh              # advisory uninstall; keeps fonts, ~/.config/pnix, and ~/.local/state/pnix by default
+  ~/.local/share/pnix/cores/uninstall.sh --remove-fonts --purge-data
   ```
 
 ### Environment variables
@@ -51,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/Dringaling/pnix-installer/main/pnix
 | `PNIX_RELEASE_REPO` | `Dringaling/pnix` | GitHub `owner/repo` hosting releases |
 | `PNIX_RELEASE_BASE_URL` | `https://github.com/<repo>/releases/download` | Mirror or local `file://` release base URL |
 | `PNIX_RELEASE_API_URL` | `https://api.github.com/repos/<repo>/releases/latest` | Endpoint returning latest release JSON |
-| `PNIX_INSTALL_ROOT` | `~/.local/share/pnix` (or `${PREFIX}/share/pnix`) | Target directory holding `cores/` and `pnix-profiles/` |
+| `PNIX_INSTALL_ROOT` | `${XDG_DATA_HOME:-~/.local/share}/pnix` | Target directory holding `cores/` and `pnix-profiles/` |
 | `PNIX_NO_PROMPT` | `0` | Set `1` to disable all interactive prompts |
 
 ---

@@ -33,16 +33,15 @@ install_usage() {
   cat << 'EOF'
 Usage: pnix-install.sh [OPTIONS]
 
-Download, verify (.sha256), and install or upgrade pnix from GitHub Releases.
-Defaults to user-space installation (~/.local/share/pnix and ~/.local/bin)
-without requiring root privileges.
+Download, verify (.sha256), and install or upgrade pnix from GitHub Releases
+into user-space XDG directories (${XDG_DATA_HOME:-~/.local/share}/pnix and
+~/.local/bin) without requiring root privileges.
 
 Options:
-  --user             Install in user-space (~/.local/share/pnix, default).
-  --system           Install system-wide (${DESTDIR}${PREFIX}/share/pnix, requires root).
-  --prefix DIR       System prefix for --system (default: /usr/local).
+  --user             Accepted for compatibility (user-space is the only scope).
   --version TAG      Install a specific release tag (e.g. v0.1.0; default: latest).
   --arch ARCH        Target CPU architecture (default: uname -m).
+  --local-dir DIR    Use DIR for local profiles (symlinked at ~/.config/pnix/local).
   --no-rc            Do not modify shell rc files (.bashrc, .zshrc, .profile).
   --no-configure     Skip display language and default editor prompts.
   --lang CODE        Set display language without prompting (e.g. en, vi).
@@ -156,12 +155,10 @@ rollback_swap() {
 }
 
 main() {
-  local scope="user"
-  local prefix="${PREFIX:-/usr/local}"
-  local destdir="${DESTDIR:-}"
   local version_tag=""
   local arch
   arch="$(uname -m)"
+  local local_dir_arg=""
   local no_rc=0
   local no_configure=0
   local no_prompt=0
@@ -170,19 +167,18 @@ main() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --user)
-        scope="user"
         shift
         ;;
-      --system)
-        scope="system"
-        shift
+      --system | --prefix)
+        log_err "System-wide installation (--system / --prefix) is no longer supported; pnix installs per-user under XDG directories."
+        exit 2
         ;;
-      --prefix)
+      --local-dir)
         [ "$#" -ge 2 ] || {
-          log_err "--prefix requires a directory argument"
+          log_err "--local-dir requires a directory argument"
           exit 2
         }
-        prefix="$2"
+        local_dir_arg="$2"
         shift 2
         ;;
       --version)
@@ -245,23 +241,22 @@ main() {
     no_prompt=1
   fi
 
-  if [ "$scope" = "system" ] && [ "$(current_uid)" -ne 0 ]; then
-    log_err "System-wide installation (--system) requires root privileges."
-    log_err "Re-run with sudo or doas, for example:"
-    log_err "  curl -fsSL https://raw.githubusercontent.com/Dringaling/pnix-installer/main/pnix-install.sh | sudo bash -s -- --system"
+  if [ "$(current_uid)" -eq 0 ] && [ "${PNIX_ALLOW_ROOT:-0}" != "1" ]; then
+    log_err "Refusing to run as root: pnix installs per-user under XDG directories."
+    log_err "Run as your normal user (or set PNIX_ALLOW_ROOT=1 in disposable containers)."
     exit 1
   fi
 
   local install_root="${PNIX_INSTALL_ROOT:-}"
   if [ -z "$install_root" ]; then
-    if [ "$scope" = "user" ]; then
+    if [ -n "${XDG_DATA_HOME:-}" ]; then
+      install_root="${XDG_DATA_HOME%/}/pnix"
+    else
       if [ -z "${HOME:-}" ]; then
         log_err "HOME is not set; cannot determine user installation path"
         exit 1
       fi
       install_root="${HOME}/.local/share/pnix"
-    else
-      install_root="${destdir}${prefix}/share/pnix"
     fi
   fi
 
@@ -343,34 +338,30 @@ main() {
   fi
 
   local is_upgrade=0
-  if [ -f "${cores_dir}/.pnix.local.config" ]; then
-    cp -p "${cores_dir}/.pnix.local.config" "${stage_cores}/.pnix.local.config"
+  local cfg_file="${PNIX_CONFIG_FILE:-${XDG_CONFIG_HOME:-${HOME:-}/.config}/pnix/config}"
+  if [ -d "$cores_dir" ] || [ -f "$cfg_file" ]; then
     is_upgrade=1
   fi
-  if [ -f "${cores_dir}/.pnix.state" ]; then
-    cp -p "${cores_dir}/.pnix.state" "${stage_cores}/.pnix.state"
-  fi
-  if [ -d "${profiles_dir}/local" ]; then
-    rm -rf "${stage_profiles}/local"
-    cp -a "${profiles_dir}/local" "${stage_profiles}/local"
-  fi
+  chmod -R u+rwX "$stage_cores" "$stage_profiles" 2> /dev/null || true
 
-  rm -rf "$cores_prev" "$profiles_prev"
-  if [ -d "$cores_dir" ]; then
+  rm -rf "$profiles_prev"
+  if [ -L "$cores_dir" ]; then
+    rm -f "$cores_dir"
+  elif [ -d "$cores_dir" ]; then
     mv "$cores_dir" "$cores_prev"
   fi
   mv "$stage_cores" "$cores_dir"
 
-  if [ -d "$profiles_dir" ]; then
+  if [ -L "$profiles_dir" ]; then
+    rm -f "$profiles_dir"
+  elif [ -d "$profiles_dir" ]; then
     mv "$profiles_dir" "$profiles_prev"
   fi
   mv "$stage_profiles" "$profiles_dir"
 
   local -a child_args=()
-  if [ "$scope" = "user" ]; then
-    child_args+=(--user)
-  else
-    child_args+=(--system --prefix "$prefix")
+  if [ -n "$local_dir_arg" ]; then
+    child_args+=(--local-dir "$local_dir_arg")
   fi
   if [ "$no_rc" -eq 1 ]; then
     child_args+=(--no-rc)
@@ -388,7 +379,7 @@ main() {
     if [ "$no_configure" -eq 1 ] || { [ "$is_upgrade" -eq 1 ] && [ "${#configure_args[@]}" -eq 0 ]; }; then
       child_args+=(--no-configure)
     fi
-    if ! DESTDIR="$destdir" PREFIX="$prefix" PNIX_INSTALL_NO_ELEVATE=1 \
+    if ! PNIX_INSTALL_ROOT="$install_root" \
       bash "${cores_dir}/install.sh" "${child_args[@]}" < "$tty_path"; then
       rollback_swap "$cores_dir" "$cores_prev" "$profiles_dir" "$profiles_prev"
       exit 1
@@ -398,7 +389,7 @@ main() {
     if [ "${#configure_args[@]}" -eq 0 ]; then
       child_args+=(--no-configure)
     fi
-    if ! DESTDIR="$destdir" PREFIX="$prefix" PNIX_INSTALL_NO_ELEVATE=1 PNIX_NO_PROMPT=1 \
+    if ! PNIX_INSTALL_ROOT="$install_root" PNIX_NO_PROMPT=1 \
       bash "${cores_dir}/install.sh" "${child_args[@]}" < /dev/null; then
       rollback_swap "$cores_dir" "$cores_prev" "$profiles_dir" "$profiles_prev"
       exit 1
