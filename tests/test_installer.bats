@@ -193,12 +193,12 @@ EOF
 	[ -f "${HOME}/.local/share/pnix/pnix-profiles/local/cached_profiles/void/myprof/myprof.conf" ]
 }
 
-@test "installer: upgrade swaps cores to 0.2.0 and keeps 0.1.0 in cores.prev" {
+@test "installer: upgrade swaps cores to 0.2.0 and removes cores.prev" {
 	bash "$INSTALLER_BIN" --version v0.1.0 --arch x86_64
 	run bash "$INSTALLER_BIN" --version v0.2.0 --arch x86_64
 	[ "$status" -eq 0 ]
 	grep -qx "version=0.2.0" "${HOME}/.local/share/pnix/cores/MANIFEST"
-	grep -qx "version=0.1.0" "${HOME}/.local/share/pnix/cores.prev/MANIFEST"
+	[ ! -e "${HOME}/.local/share/pnix/cores.prev" ]
 }
 
 @test "installer: upgrade leaves XDG local/ untouched and updates root pnix.fzf.conf" {
@@ -273,4 +273,35 @@ EOF
 	run bash "$INSTALLER_BIN" -h
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"Usage: pnix-install.sh"* ]]
+}
+
+@test "installer: consecutive upgrades clean up cores.prev and roll back cleanly on failure" {
+	build_fixture_release "0.1.1" "x86_64"
+	build_fixture_release "0.1.2" "x86_64"
+
+	run bash "$INSTALLER_BIN" --version v0.1.0 --arch x86_64
+	[ "$status" -eq 0 ]
+	grep -qx "version=0.1.0" "${HOME}/.local/share/pnix/cores/MANIFEST"
+
+	# Upgrade #1: v0.1.0 -> v0.1.1
+	run bash "$INSTALLER_BIN" --version v0.1.1 --arch x86_64
+	[ "$status" -eq 0 ]
+	grep -qx "version=0.1.1" "${HOME}/.local/share/pnix/cores/MANIFEST"
+	[ ! -e "${HOME}/.local/share/pnix/cores.prev" ]
+	[ ! -e "${HOME}/.local/share/pnix/cores.prev/cores" ]
+
+	# Upgrade #2 (failing): v0.1.1 -> v0.1.2 rolls back cleanly to v0.1.1
+	MOCK_INSTALL_FAIL=1 run bash "$INSTALLER_BIN" --version v0.1.2 --arch x86_64
+	[ "$status" -ne 0 ]
+	grep -qx "version=0.1.1" "${HOME}/.local/share/pnix/cores/MANIFEST"
+	[ ! -e "${HOME}/.local/share/pnix/cores.prev" ]
+	[ ! -e "${HOME}/.local/share/pnix/cores.prev/cores" ]
+	[ ! -e "${HOME}/.local/share/pnix/cores/cores" ]
+
+	# Upgrade #2 (succeeding): v0.1.1 -> v0.1.2
+	run bash "$INSTALLER_BIN" --version v0.1.2 --arch x86_64
+	[ "$status" -eq 0 ]
+	grep -qx "version=0.1.2" "${HOME}/.local/share/pnix/cores/MANIFEST"
+	[ ! -e "${HOME}/.local/share/pnix/cores.prev" ]
+	[ ! -e "${HOME}/.local/share/pnix/cores.prev/cores" ]
 }

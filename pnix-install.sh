@@ -344,7 +344,7 @@ main() {
   fi
   chmod -R u+rwX "$stage_cores" "$stage_profiles" 2> /dev/null || true
 
-  rm -rf "$profiles_prev"
+  rm -rf "$cores_prev" "$profiles_prev"
   if [ -L "$cores_dir" ]; then
     rm -f "$cores_dir"
   elif [ -d "$cores_dir" ]; then
@@ -396,7 +396,7 @@ main() {
     fi
   fi
 
-  rm -rf "$profiles_prev"
+  rm -rf "$cores_prev" "$profiles_prev"
   log_info "pnix ${version_tag} installed in ${install_root}"
   log_info "To upgrade later, re-run pnix-install.sh."
 }
