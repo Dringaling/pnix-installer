@@ -16,6 +16,7 @@ VENDOR_DIR=""
 VENDOR_LOCK="${SCRIPT_DIR}/vendor-lock.tsv"
 FETCH_VENDOR=0
 ALLOW_DIRTY=0
+GIT_BUNDLE=0
 
 REQUIRED_TOOLS=(gum fzf micro)
 ALL_CANDIDATE_ARCHES=(x86_64 aarch64)
@@ -60,6 +61,7 @@ Options:
   --vendor-dir DIR       Directory holding vendor/<tool>/<arch>/<tool> (default: <cores-repo>/vendor).
   --vendor-lock FILE     Vendor lock TSV file (default: ./vendor-lock.tsv).
   --fetch-vendor         Download and verify vendor binaries from URLs in vendor-lock.tsv.
+  --git-bundle           Also build git-source bundle (pnix-git-<ver>-<arch>.tar.gz) keeping .git.
   --allow-dirty          Allow packaging when the git working tree has uncommitted changes.
   -h, --help             Show this help message.
 EOF
@@ -339,26 +341,8 @@ build_profiles() {
   write_reproducible_tar "$stage_dir" "$prefix" "$commit_epoch" "$out_tar"
 }
 
-# Build an all-in-one tarball containing cores/, sibling pnix-profiles/, and
-# top-level install.sh / uninstall.sh wrappers for easy manual offline installs.
-build_bundle_for_arch() {
-  local target_arch="$1"
-  local cores_ver="${CORES_TAG#v}"
-  local profiles_ver="${PROFILES_TAG#v}"
-  local prefix="pnix-${cores_ver}"
-  local stage_dir="${TMP_WORK}/stage-bundle-${target_arch}"
-  local bundle_root="${stage_dir}/${prefix}"
-  local bundle_epoch="$CORES_EPOCH" out_tar
-
-  if [ "$PROFILES_EPOCH" -gt "$bundle_epoch" ]; then
-    bundle_epoch="$PROFILES_EPOCH"
-  fi
-
-  rm -rf "$stage_dir"
-  mkdir -p "$bundle_root"
-  cp -a "${TMP_WORK}/stage-cores-${target_arch}/pnix-cores-${cores_ver}" "${bundle_root}/cores"
-  cp -a "${TMP_WORK}/stage-profiles/pnix-profiles-${profiles_ver}" "${bundle_root}/pnix-profiles"
-
+write_bundle_wrappers() {
+  local bundle_root="$1"
   cat > "${bundle_root}/install.sh" << 'EOF'
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Dringaling
@@ -378,8 +362,83 @@ DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 exec bash "${DIR}/cores/uninstall.sh" "$@"
 EOF
   chmod 0755 "${bundle_root}/uninstall.sh"
+}
+
+resolve_git_remote_url() {
+  local repo="$1" override="$2" fallback="$3" current=""
+  if [ -n "$override" ]; then
+    printf '%s\n' "$override"
+    return 0
+  fi
+  current="$(git -C "$repo" remote get-url origin 2> /dev/null || true)"
+  if [ -n "$current" ]; then
+    printf '%s\n' "$current"
+  else
+    printf '%s\n' "$fallback"
+  fi
+}
+
+clone_git_checkout() {
+  local src_repo="$1" tag="$2" dest_dir="$3" origin_url="$4"
+  git clone --quiet --no-hardlinks "$src_repo" "$dest_dir"
+  git -C "$dest_dir" checkout --quiet -B main "${tag}^{commit}"
+  git -C "$dest_dir" remote set-url origin "$origin_url"
+}
+
+# Build an all-in-one tarball containing cores/, sibling pnix-profiles/, and
+# top-level install.sh / uninstall.sh wrappers for easy manual offline installs.
+build_bundle_for_arch() {
+  local target_arch="$1"
+  local cores_ver="${CORES_TAG#v}"
+  local profiles_ver="${PROFILES_TAG#v}"
+  local prefix="pnix-${cores_ver}"
+  local stage_dir="${TMP_WORK}/stage-bundle-${target_arch}"
+  local bundle_root="${stage_dir}/${prefix}"
+  local bundle_epoch="$CORES_EPOCH" out_tar
+
+  if [ "$PROFILES_EPOCH" -gt "$bundle_epoch" ]; then
+    bundle_epoch="$PROFILES_EPOCH"
+  fi
+
+  rm -rf "$stage_dir"
+  mkdir -p "$bundle_root"
+  cp -a "${TMP_WORK}/stage-cores-${target_arch}/pnix-cores-${cores_ver}" "${bundle_root}/cores"
+  cp -a "${TMP_WORK}/stage-profiles/pnix-profiles-${profiles_ver}" "${bundle_root}/pnix-profiles"
+  write_bundle_wrappers "$bundle_root"
 
   out_tar="${OUT_DIR}/pnix-${cores_ver}-${target_arch}.tar.gz"
+  write_reproducible_tar "$stage_dir" "$prefix" "$bundle_epoch" "$out_tar"
+}
+
+# Build a git-source bundle preserving .git history for cores and pnix-profiles
+# alongside SHA-256 verified vendor binaries.
+build_git_bundle_for_arch() {
+  local target_arch="$1"
+  local cores_ver="${CORES_TAG#v}"
+  local prefix="pnix-git-${cores_ver}"
+  local stage_dir="${TMP_WORK}/stage-git-bundle-${target_arch}"
+  local bundle_root="${stage_dir}/${prefix}"
+  local vendor_lines="${TMP_WORK}/git-vendor-lines-${target_arch}"
+  local bundle_epoch="$CORES_EPOCH" out_tar
+  local cores_origin profiles_origin
+
+  if [ "$PROFILES_EPOCH" -gt "$bundle_epoch" ]; then
+    bundle_epoch="$PROFILES_EPOCH"
+  fi
+
+  rm -rf "$stage_dir"
+  mkdir -p "$bundle_root"
+
+  cores_origin="$(resolve_git_remote_url "$CORES_REPO" "${PNIX_CORES_UPSTREAM_URL:-}" "https://github.com/Dringaling/pnix.git")"
+  profiles_origin="$(resolve_git_remote_url "$PROFILES_REPO" "${PNIX_PROFILES_UPSTREAM_URL:-}" "https://github.com/Dringaling/pnix-profiles.git")"
+
+  clone_git_checkout "$CORES_REPO" "$CORES_TAG" "${bundle_root}/cores" "$cores_origin"
+  clone_git_checkout "$PROFILES_REPO" "$PROFILES_TAG" "${bundle_root}/pnix-profiles" "$profiles_origin"
+
+  stage_vendor_for_arch "$target_arch" "${bundle_root}/cores" "$vendor_lines"
+  write_bundle_wrappers "$bundle_root"
+
+  out_tar="${OUT_DIR}/pnix-git-${cores_ver}-${target_arch}.tar.gz"
   write_reproducible_tar "$stage_dir" "$prefix" "$bundle_epoch" "$out_tar"
 }
 
@@ -453,6 +512,10 @@ while [ "$#" -gt 0 ]; do
       FETCH_VENDOR=1
       shift
       ;;
+    --git-bundle)
+      GIT_BUNDLE=1
+      shift
+      ;;
     --allow-dirty)
       ALLOW_DIRTY=1
       shift
@@ -471,6 +534,12 @@ done
 
 if [ -z "$CORES_TAG" ]; then
   log_err "--cores-tag is required"
+  usage >&2
+  exit 2
+fi
+
+if [ "$GIT_BUNDLE" -eq 1 ] && [ -z "$PROFILES_TAG" ]; then
+  log_err "--git-bundle requires --profiles-tag"
   usage >&2
   exit 2
 fi
@@ -524,5 +593,8 @@ if [ -n "$PROFILES_TAG" ]; then
   build_profiles
   for built_arch in "${BUILT_ARCHES[@]}"; do
     build_bundle_for_arch "$built_arch"
+    if [ "$GIT_BUNDLE" -eq 1 ]; then
+      build_git_bundle_for_arch "$built_arch"
+    fi
   done
 fi

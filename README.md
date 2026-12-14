@@ -31,6 +31,27 @@ curl -fsSL https://raw.githubusercontent.com/Dringaling/pnix-installer/main/pnix
   | bash -s -- --no-prompt --local-dir ~/my-pnix-local
 ```
 
+### Install from source (`--from-source`)
+
+Clone `pnix-installer` and prepare `pnix-cores` + `pnix-profiles` with SHA-256 verified vendor binaries in one command:
+
+```sh
+git clone https://github.com/Dringaling/pnix-installer.git
+cd pnix-installer
+
+# Clone pnix-cores & pnix-profiles, verify vendor binaries against vendor-lock.tsv,
+# and symlink (~/.local/share/pnix/{cores,pnix-profiles}) for git-mode pnix-update:
+./pnix-install.sh --from-source          # or: make install-source
+```
+
+Useful source-install flags:
+
+- `--link` *(default with `--from-source`)* / `--copy`: symlink or copy checkouts into `~/.local/share/pnix/`.
+- `--source-dir <DIR>`: directory containing or receiving `pnix-cores` and `pnix-profiles` (default: `~/.local/share/pnix-src`).
+- `--vendor-dir <DIR>` / `--offline`: reuse a local vendor cache without downloading.
+- `--with-fonts`: also download and verify optional bundled terminal fonts (`vendor/fonts/`).
+- `--fetch-vendor-only` (or `make fetch-vendor`): populate and verify `cores/vendor/` without running `install.sh`.
+
 ### Upgrading & uninstalling
 
 - **Upgrade:** run `pnix-update` (which checks GitHub Releases and verifies `.sha256` automatically on tarball installations) or re-run `pnix-install.sh`. Because user profiles (`~/.config/pnix/local/`), active settings (`~/.config/pnix/config`), and state (`~/.local/state/pnix/`) live outside `~/.local/share/pnix/`, upgrades replace `cores/` and `pnix-profiles/` cleanly without touching user data; `cores.prev/` keeps the previous release for rollback.
@@ -77,6 +98,8 @@ To build release artifacts locally:
   --arch x86_64 \
   --out ./dist
 ```
+
+Pass `--git-bundle` to also produce `pnix-git-<ver>-<arch>.tar.gz` (preserving `.git` checkouts alongside verified vendor binaries for `--link` / git-mode `pnix-update`).
 
 ## Development & tests
 

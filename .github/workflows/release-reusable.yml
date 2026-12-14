@@ -95,6 +95,7 @@ jobs:
             --profiles-tag "$PROFILES_TAG" \
             --arch "$INPUT_ARCH" \
             --fetch-vendor \
+            --git-bundle \
             --out ./dist
           (cd dist && sha256sum -c ./*.sha256)
 

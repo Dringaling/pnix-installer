@@ -4,6 +4,11 @@
 # pnix-install.sh - Download, verify, and install or upgrade pnix from GitHub Releases.
 set -Eeuo pipefail
 
+if [ -n "${BASH_SOURCE[0]:-}" ]; then
+  SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+else
+  SCRIPT_DIR="$PWD"
+fi
 TMP_DL=""
 STAGE_DIR=""
 
@@ -41,6 +46,15 @@ Options:
   --user             Accepted for compatibility (user-space is the only scope).
   --version TAG      Install a specific release tag (e.g. v0.1.0; default: latest).
   --arch ARCH        Target CPU architecture (default: uname -m).
+  --from-source      Clone/use git checkouts, verify vendor binaries, and install from source.
+  --source-dir DIR   Directory for pnix-cores & pnix-profiles checkouts (with --from-source).
+  --link             Symlink ~/.local/share/pnix/{cores,pnix-profiles} (default for --from-source).
+  --copy             Copy source checkouts into ~/.local/share/pnix (with --from-source).
+  --vendor-dir DIR   Local vendor cache directory (<dir>/<tool>/<arch>/<tool>).
+  --vendor-lock FILE Path to vendor-lock.tsv (default: ./vendor-lock.tsv).
+  --offline          Do not download vendor binaries; require verified local cache.
+  --with-fonts       Also download/stage optional terminal fonts from vendor-lock.tsv.
+  --fetch-vendor-only Verify and populate cores/vendor/ without running install.sh.
   --local-dir DIR    Use DIR for local profiles (symlinked at ~/.config/pnix/local).
   --no-rc            Do not modify shell rc files (.bashrc, .zshrc, .profile).
   --no-configure     Skip display language and default editor prompts.
@@ -54,6 +68,12 @@ Environment overrides:
   PNIX_RELEASE_BASE_URL  Download base URL (default: https://github.com/<repo>/releases/download).
   PNIX_RELEASE_API_URL   GitHub API latest release URL.
   PNIX_INSTALL_ROOT      Override target root directory (~/.local/share/pnix).
+  PNIX_SOURCE_DIR        Override default --source-dir (~/.local/share/pnix-src).
+  PNIX_CORES_REPO_URL    Override git URL for pnix-cores (with --from-source).
+  PNIX_PROFILES_REPO_URL Override git URL for pnix-profiles (with --from-source).
+  PNIX_VENDOR_DIR        Override --vendor-dir for vendor binary cache.
+  PNIX_VENDOR_LOCK       Override --vendor-lock path.
+  PNIX_VENDOR_LOCK_URL   Fallback URL for vendor-lock.tsv when running piped --from-source.
 EOF
 }
 
@@ -154,6 +174,301 @@ rollback_swap() {
   fi
 }
 
+lookup_vendor_lock() {
+  local lock_file="$1" tool="$2" arch="$3"
+  [ -f "$lock_file" ] || return 1
+  awk -F'\t' -v t="$tool" -v a="$arch" '
+    /^[[:space:]]*(#|$)/ { next }
+    $1 == t && $2 == a {
+      printf "%s\t%s\t%s\t%s\t%s\n", $3, $4, $5, $6, $7
+      found = 1
+      exit
+    }
+    END { if (!found) exit 1 }
+  ' "$lock_file"
+}
+
+prepare_source_repo() {
+  local url="$1" dest_dir="$2" tag="$3" label="$4"
+  if [ -e "$dest_dir" ]; then
+    if ! git -C "$dest_dir" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+      log_err "${label} path exists but is not a git repository: ${dest_dir}"
+      return 1
+    fi
+    if [ -n "$(git -C "$dest_dir" status --porcelain)" ]; then
+      log_err "${label} working tree is dirty (${dest_dir}); commit or stash changes before running --from-source"
+      return 1
+    fi
+    log_info "Using existing clean ${label} checkout at ${dest_dir}"
+    return 0
+  fi
+
+  mkdir -p "$(dirname "$dest_dir")"
+  log_info "Cloning ${label} from ${url} into ${dest_dir}..."
+  if [ -n "$tag" ]; then
+    git clone --quiet "$url" "$dest_dir"
+    git -C "$dest_dir" checkout --quiet -B main "${tag}^{commit}"
+  else
+    git clone --quiet "$url" "$dest_dir"
+  fi
+}
+
+stage_verified_vendor() {
+  local cores_dir="$1" arch="$2" lock_file="$3" vendor_cache="$4" offline="$5" with_fonts="$6"
+  local stage_vendor="${TMP_DL}/vendor-stage"
+  local tool row ver archive_sha bin_sha member url candidate actual_sha dl_dir dl_archive extract_dir
+  local -a required_tools=(gum fzf micro)
+
+  if [ ! -f "$lock_file" ]; then
+    log_err "Vendor lock file not found: ${lock_file}"
+    return 1
+  fi
+
+  mkdir -p "$stage_vendor"
+  for tool in "${required_tools[@]}"; do
+    if ! row="$(lookup_vendor_lock "$lock_file" "$tool" "$arch")"; then
+      log_err "Vendor lock entry missing for ${tool} (${arch}) in ${lock_file}"
+      return 1
+    fi
+    IFS=$'\t' read -r ver archive_sha bin_sha member url <<< "$row"
+
+    candidate=""
+    if [ -n "$vendor_cache" ] && [ -f "${vendor_cache}/${tool}/${arch}/${tool}" ]; then
+      candidate="${vendor_cache}/${tool}/${arch}/${tool}"
+    elif [ -f "${cores_dir}/vendor/${tool}/${arch}/${tool}" ]; then
+      candidate="${cores_dir}/vendor/${tool}/${arch}/${tool}"
+    fi
+
+    if [ -n "$candidate" ]; then
+      actual_sha="$(sha256_file "$candidate")"
+      if [ "$actual_sha" != "$bin_sha" ]; then
+        log_err "Binary SHA-256 mismatch for ${tool} (${arch}) at ${candidate}: expected ${bin_sha}, got ${actual_sha}"
+        return 1
+      fi
+    else
+      if [ "$offline" -eq 1 ]; then
+        log_err "Missing cached vendor binary for ${tool} (${arch}) in --offline mode"
+        return 1
+      fi
+      dl_dir="${TMP_DL}/dl-${arch}-${tool}"
+      extract_dir="${dl_dir}/extract"
+      dl_archive="${dl_dir}/archive.tar.gz"
+      mkdir -p "$extract_dir"
+      log_info "Downloading ${tool} ${ver} (${arch})..."
+      if ! fetch_url "$url" "$dl_archive"; then
+        log_err "Failed to download ${tool} from ${url}"
+        return 1
+      fi
+      actual_sha="$(sha256_file "$dl_archive")"
+      if [ "$actual_sha" != "$archive_sha" ]; then
+        log_err "Archive SHA-256 mismatch for ${tool} (${arch}): expected ${archive_sha}, got ${actual_sha}"
+        return 1
+      fi
+      if ! tar -xzf "$dl_archive" -C "$extract_dir" "$member"; then
+        log_err "Failed to extract '${member}' from ${tool} archive"
+        return 1
+      fi
+      candidate="${extract_dir}/${member}"
+      if [ ! -f "$candidate" ]; then
+        log_err "Extracted vendor binary not found: ${candidate}"
+        return 1
+      fi
+      actual_sha="$(sha256_file "$candidate")"
+      if [ "$actual_sha" != "$bin_sha" ]; then
+        log_err "Binary SHA-256 mismatch for ${tool} (${arch}): expected ${bin_sha}, got ${actual_sha}"
+        return 1
+      fi
+    fi
+
+    mkdir -p "${stage_vendor}/${tool}/${arch}"
+    cp -- "$candidate" "${stage_vendor}/${tool}/${arch}/${tool}"
+    chmod 0755 "${stage_vendor}/${tool}/${arch}/${tool}"
+  done
+
+  # Optional arch-independent fonts.
+  local f_tool f_arch f_ver f_arc_sha f_file_sha f_member f_url base f_cand dl_font
+  while IFS=$'\t' read -r f_tool f_arch f_ver f_arc_sha f_file_sha f_member f_url; do
+    case "$f_tool" in
+      '' | '#'*) continue ;;
+    esac
+    [ "$f_arch" = "noarch" ] || continue
+    base="$(basename "$f_member")"
+    f_cand=""
+    if [ -n "$vendor_cache" ] && [ -f "${vendor_cache}/fonts/${base}" ]; then
+      f_cand="${vendor_cache}/fonts/${base}"
+    elif [ -f "${cores_dir}/vendor/fonts/${base}" ]; then
+      f_cand="${cores_dir}/vendor/fonts/${base}"
+    fi
+
+    if [ -n "$f_cand" ]; then
+      actual_sha="$(sha256_file "$f_cand")"
+      if [ "$actual_sha" != "$f_file_sha" ]; then
+        log_err "Font SHA-256 mismatch for ${f_tool} at ${f_cand}: expected ${f_file_sha}, got ${actual_sha}"
+        return 1
+      fi
+    elif [ "$with_fonts" -eq 1 ]; then
+      if [ "$offline" -eq 1 ]; then
+        log_err "Missing cached font ${base} in --offline mode"
+        return 1
+      fi
+      dl_dir="${TMP_DL}/dl-font-${f_tool}"
+      dl_font="${dl_dir}/download"
+      mkdir -p "$dl_dir"
+      log_info "Downloading font ${f_tool} ${f_ver}..."
+      if ! fetch_url "$f_url" "$dl_font"; then
+        log_err "Failed to download font ${f_tool} from ${f_url}"
+        return 1
+      fi
+      actual_sha="$(sha256_file "$dl_font")"
+      if [ "$actual_sha" != "$f_arc_sha" ]; then
+        log_err "Font archive SHA-256 mismatch for ${f_tool}: expected ${f_arc_sha}, got ${actual_sha}"
+        return 1
+      fi
+      case "$f_url" in
+        *.zip)
+          if command -v unzip > /dev/null 2>&1; then
+            unzip -o -q -j "$dl_font" "$f_member" -d "$dl_dir"
+          else
+            python3 -c 'import sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); open(sys.argv[3],"wb").write(z.read(sys.argv[2]))' \
+              "$dl_font" "$f_member" "${dl_dir}/${base}"
+          fi
+          f_cand="${dl_dir}/${base}"
+          ;;
+        *)
+          f_cand="$dl_font"
+          ;;
+      esac
+      actual_sha="$(sha256_file "$f_cand")"
+      if [ "$actual_sha" != "$f_file_sha" ]; then
+        log_err "Font SHA-256 mismatch for ${f_tool}: expected ${f_file_sha}, got ${actual_sha}"
+        return 1
+      fi
+    else
+      continue
+    fi
+
+    mkdir -p "${stage_vendor}/fonts"
+    cp -- "$f_cand" "${stage_vendor}/fonts/${base}"
+    chmod 0644 "${stage_vendor}/fonts/${base}"
+  done < "$lock_file"
+
+  # Commit verified vendor files only after all checks succeeded.
+  for tool in "${required_tools[@]}"; do
+    mkdir -p "${cores_dir}/vendor/${tool}/${arch}"
+    mv -f "${stage_vendor}/${tool}/${arch}/${tool}" "${cores_dir}/vendor/${tool}/${arch}/${tool}"
+  done
+  if [ -d "${stage_vendor}/fonts" ]; then
+    mkdir -p "${cores_dir}/vendor/fonts"
+    for f_cand in "${stage_vendor}/fonts/"*; do
+      [ -f "$f_cand" ] || continue
+      mv -f "$f_cand" "${cores_dir}/vendor/fonts/$(basename "$f_cand")"
+    done
+  fi
+}
+
+run_from_source() {
+  local install_root="$1" arch="$2" version_tag="$3" source_dir="$4"
+  local source_mode="$5" vendor_cache="$6" lock_file="$7" offline="$8" with_fonts="$9"
+  local fetch_vendor_only="${10}" local_dir_arg="${11}" no_rc="${12}" no_configure="${13}"
+  local no_prompt="${14}" tty_path="${15}"
+  shift 15
+  local -a configure_args=("$@")
+
+  if [ -z "$source_dir" ]; then
+    source_dir="${PNIX_SOURCE_DIR:-${XDG_DATA_HOME:-${HOME}/.local/share}/pnix-src}"
+  fi
+  if [ -z "$vendor_cache" ]; then
+    vendor_cache="${PNIX_VENDOR_DIR:-}"
+  fi
+  if [ -z "$lock_file" ]; then
+    if [ -n "${PNIX_VENDOR_LOCK:-}" ]; then
+      lock_file="$PNIX_VENDOR_LOCK"
+    elif [ -f "${SCRIPT_DIR}/vendor-lock.tsv" ]; then
+      lock_file="${SCRIPT_DIR}/vendor-lock.tsv"
+    elif [ "$offline" -eq 0 ]; then
+      local lock_url="${PNIX_VENDOR_LOCK_URL:-https://raw.githubusercontent.com/Dringaling/pnix-installer/main/vendor-lock.tsv}"
+      lock_file="${TMP_DL}/vendor-lock.tsv"
+      log_info "Downloading vendor-lock.tsv from ${lock_url}..."
+      if ! fetch_url "$lock_url" "$lock_file"; then
+        log_err "Failed to download vendor-lock.tsv from ${lock_url}"
+        return 1
+      fi
+    else
+      lock_file="${SCRIPT_DIR}/vendor-lock.tsv"
+    fi
+  fi
+
+  if [ -n "$version_tag" ]; then
+    case "$version_tag" in
+      v*) ;;
+      *) version_tag="v${version_tag}" ;;
+    esac
+  fi
+
+  local cores_dir="${source_dir}/pnix-cores"
+  if [ ! -e "$cores_dir" ] && [ -e "${source_dir}/cores" ]; then
+    cores_dir="${source_dir}/cores"
+  fi
+  local profiles_dir="${source_dir}/pnix-profiles"
+
+  local cores_url="${PNIX_CORES_REPO_URL:-https://github.com/Dringaling/pnix.git}"
+  local profiles_url="${PNIX_PROFILES_REPO_URL:-https://github.com/Dringaling/pnix-profiles.git}"
+
+  prepare_source_repo "$cores_url" "$cores_dir" "$version_tag" "pnix-cores"
+  prepare_source_repo "$profiles_url" "$profiles_dir" "$version_tag" "pnix-profiles"
+
+  stage_verified_vendor "$cores_dir" "$arch" "$lock_file" "$vendor_cache" "$offline" "$with_fonts"
+
+  if [ "$fetch_vendor_only" -eq 1 ]; then
+    log_info "Vendor binaries verified in ${cores_dir}/vendor"
+    return 0
+  fi
+
+  if [ ! -f "${cores_dir}/install.sh" ]; then
+    log_err "Missing install.sh in ${cores_dir}"
+    return 1
+  fi
+
+  local -a child_args=("--${source_mode}")
+  if [ -n "$local_dir_arg" ]; then
+    child_args+=(--local-dir "$local_dir_arg")
+  fi
+  if [ "$no_rc" -eq 1 ]; then
+    child_args+=(--no-rc)
+  fi
+  if [ "${#configure_args[@]}" -gt 0 ]; then
+    child_args+=("${configure_args[@]}")
+  fi
+
+  local is_upgrade=0
+  local cfg_file="${PNIX_CONFIG_FILE:-${XDG_CONFIG_HOME:-${HOME:-}/.config}/pnix/config}"
+  if [ -d "${install_root}/cores" ] || [ -L "${install_root}/cores" ] || [ -f "$cfg_file" ]; then
+    is_upgrade=1
+  fi
+
+  local use_tty=0
+  if [ "$no_prompt" -eq 0 ] && tty_usable "$tty_path"; then
+    use_tty=1
+  fi
+
+  if [ "$use_tty" -eq 1 ]; then
+    if [ "$no_configure" -eq 1 ] || { [ "$is_upgrade" -eq 1 ] && [ "${#configure_args[@]}" -eq 0 ]; }; then
+      child_args+=(--no-configure)
+    fi
+    PNIX_INSTALL_ROOT="$install_root" PNIX_PROFILES_ROOT="$profiles_dir" \
+      bash "${cores_dir}/install.sh" "${child_args[@]}" < "$tty_path"
+  else
+    child_args+=(--no-prompt)
+    if [ "${#configure_args[@]}" -eq 0 ]; then
+      child_args+=(--no-configure)
+    fi
+    PNIX_INSTALL_ROOT="$install_root" PNIX_PROFILES_ROOT="$profiles_dir" PNIX_NO_PROMPT=1 \
+      bash "${cores_dir}/install.sh" "${child_args[@]}" < /dev/null
+  fi
+
+  log_info "pnix installed from source (${source_mode}) in ${install_root}"
+}
+
 main() {
   local version_tag=""
   local arch
@@ -162,6 +477,14 @@ main() {
   local no_rc=0
   local no_configure=0
   local no_prompt=0
+  local from_source=0
+  local source_dir=""
+  local source_mode=""
+  local vendor_dir_arg=""
+  local vendor_lock_arg=""
+  local offline=0
+  local with_fonts=0
+  local fetch_vendor_only=0
   local -a configure_args=()
 
   while [ "$#" -gt 0 ]; do
@@ -196,6 +519,62 @@ main() {
         }
         arch="$2"
         shift 2
+        ;;
+      --from-source)
+        from_source=1
+        shift
+        ;;
+      --source-dir)
+        [ "$#" -ge 2 ] || {
+          log_err "--source-dir requires a directory argument"
+          exit 2
+        }
+        source_dir="$2"
+        shift 2
+        ;;
+      --link)
+        if [ "$source_mode" = "copy" ]; then
+          log_err "Cannot combine --link and --copy"
+          exit 2
+        fi
+        source_mode="link"
+        shift
+        ;;
+      --copy)
+        if [ "$source_mode" = "link" ]; then
+          log_err "Cannot combine --link and --copy"
+          exit 2
+        fi
+        source_mode="copy"
+        shift
+        ;;
+      --vendor-dir)
+        [ "$#" -ge 2 ] || {
+          log_err "--vendor-dir requires a directory argument"
+          exit 2
+        }
+        vendor_dir_arg="$2"
+        shift 2
+        ;;
+      --vendor-lock)
+        [ "$#" -ge 2 ] || {
+          log_err "--vendor-lock requires a file argument"
+          exit 2
+        }
+        vendor_lock_arg="$2"
+        shift 2
+        ;;
+      --offline)
+        offline=1
+        shift
+        ;;
+      --with-fonts)
+        with_fonts=1
+        shift
+        ;;
+      --fetch-vendor-only)
+        fetch_vendor_only=1
+        shift
         ;;
       --no-rc)
         no_rc=1
@@ -265,7 +644,24 @@ main() {
   local api_url="${PNIX_RELEASE_API_URL:-https://api.github.com/repos/${repo}/releases/latest}"
   local tty_path="${PNIX_TTY_PATH:-/dev/tty}"
 
+  if [ "$from_source" -eq 0 ] && { [ -n "$source_dir" ] || [ -n "$source_mode" ] || [ "$offline" -eq 1 ] || [ "$fetch_vendor_only" -eq 1 ]; }; then
+    log_err "--source-dir, --link, --copy, --offline, and --fetch-vendor-only require --from-source"
+    exit 2
+  fi
+
   TMP_DL="$(mktemp -d)"
+
+  if [ "$from_source" -eq 1 ]; then
+    if [ -z "$source_mode" ]; then
+      source_mode="link"
+    fi
+    run_from_source \
+      "$install_root" "$arch" "$version_tag" "$source_dir" \
+      "$source_mode" "$vendor_dir_arg" "$vendor_lock_arg" "$offline" "$with_fonts" \
+      "$fetch_vendor_only" "$local_dir_arg" "$no_rc" "$no_configure" \
+      "$no_prompt" "$tty_path" "${configure_args[@]}"
+    return 0
+  fi
 
   if [ -z "$version_tag" ]; then
     log_info "Checking latest pnix release..."
