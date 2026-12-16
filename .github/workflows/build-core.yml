@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 Dringaling
+# SPDX-License-Identifier: MPL-2.0
+name: Build pnix-core static binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build-core:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - goarch: amd64
+            arch: x86_64
+          - goarch: arm64
+            arch: aarch64
+    steps:
+      - name: Checkout pnix-cores
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/pnix-cores
+          path: pnix-cores
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Run Go unit tests
+        working-directory: pnix-cores/core
+        run: go test -v ./...
+
+      - name: Build static pnix-core binary
+        working-directory: pnix-cores/core
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          mkdir -p ../../dist
+          go build -trimpath -ldflags="-s -w" -o "../../dist/pnix-core-linux-${{ matrix.arch }}" ./cmd/pnix-core
+          cd ../../dist
+          sha256sum "pnix-core-linux-${{ matrix.arch }}" > "pnix-core-linux-${{ matrix.arch }}.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pnix-core-linux-${{ matrix.arch }}
+          path: |
+            dist/pnix-core-linux-${{ matrix.arch }}
+            dist/pnix-core-linux-${{ matrix.arch }}.sha256
