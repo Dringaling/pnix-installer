@@ -82,6 +82,13 @@ jobs:
             fi
           fi
 
+      - name: Set up Go from cores/core/go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: cores/core/go.mod
+          check-latest: false
+          cache: false
+
       - name: Build reproducible release archives and notes
         env:
           INPUT_TAG: ${{ inputs.tag }}
