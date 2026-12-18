@@ -419,6 +419,15 @@ run_from_source() {
 
   stage_verified_vendor "$cores_dir" "$arch" "$lock_file" "$vendor_cache" "$offline" "$with_fonts"
 
+  if [ -f "${cores_dir}/core/go.mod" ] && [ ! -x "${cores_dir}/libexec/pnix-core" ]; then
+    if command -v go > /dev/null 2>&1; then
+      log_info "Building libexec/pnix-core from source..."
+      make -C "$cores_dir" build-core
+    else
+      log_warn "'go' not found in PATH; skipping libexec/pnix-core build (install 'pnix-dev' and run 'make build-core')."
+    fi
+  fi
+
   if [ "$fetch_vendor_only" -eq 1 ]; then
     log_info "Vendor binaries verified in ${cores_dir}/vendor"
     return 0

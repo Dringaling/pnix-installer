@@ -269,6 +269,47 @@ stage_vendor_fonts() {
   done < "$VENDOR_LOCK"
 }
 
+# Build or stage libexec/pnix-core for target_arch and record its sha256 in manifest_out.
+stage_core_binary() {
+  local target_arch="$1" dest_root="$2" manifest_out="$3" ver="$4"
+  local go_arch="" out_bin="${dest_root}/libexec/pnix-core" actual_sha=""
+
+  case "$target_arch" in
+    x86_64) go_arch="amd64" ;;
+    aarch64) go_arch="arm64" ;;
+    *)
+      log_err "Unsupported architecture for pnix-core: ${target_arch}"
+      return 1
+      ;;
+  esac
+
+  if [ -f "${dest_root}/core/go.mod" ]; then
+    mkdir -p "${dest_root}/libexec"
+    if command -v go > /dev/null 2>&1; then
+      log_info "Building libexec/pnix-core (${target_arch} / ${go_arch})..."
+      (
+        cd "${dest_root}/core"
+        GOOS=linux GOARCH="$go_arch" CGO_ENABLED=0 \
+          go build -trimpath -ldflags="-s -w" -o "$out_bin" ./cmd/pnix-core
+      )
+    elif [ "$target_arch" = "$(uname -m)" ] && [ -x "${CORES_REPO}/libexec/pnix-core" ]; then
+      cp -- "${CORES_REPO}/libexec/pnix-core" "$out_bin"
+    else
+      log_err "Cannot build libexec/pnix-core for ${target_arch}: 'go' not found in PATH and no prebuilt binary available"
+      return 1
+    fi
+  elif [ -f "${CORES_REPO}/libexec/pnix-core" ]; then
+    mkdir -p "${dest_root}/libexec"
+    cp -- "${CORES_REPO}/libexec/pnix-core" "$out_bin"
+  else
+    return 0
+  fi
+
+  chmod 0755 "$out_bin"
+  actual_sha="$(sha256_file "$out_bin")"
+  printf 'pnix_core=%s sha256=%s\n' "$ver" "$actual_sha" >> "$manifest_out"
+}
+
 build_cores_for_arch() {
   local target_arch="$1"
   local ver="${CORES_TAG#v}"
@@ -291,6 +332,7 @@ build_cores_for_arch() {
   rm -rf "${stage_dir}/${prefix}/tests" "${stage_dir}/${prefix}/.github"
 
   stage_vendor_for_arch "$target_arch" "${stage_dir}/${prefix}" "$vendor_lines"
+  stage_core_binary "$target_arch" "${stage_dir}/${prefix}" "$vendor_lines" "$ver"
 
   {
     printf 'format=1\n'
@@ -436,6 +478,7 @@ build_git_bundle_for_arch() {
   clone_git_checkout "$PROFILES_REPO" "$PROFILES_TAG" "${bundle_root}/pnix-profiles" "$profiles_origin"
 
   stage_vendor_for_arch "$target_arch" "${bundle_root}/cores" "$vendor_lines"
+  stage_core_binary "$target_arch" "${bundle_root}/cores" "$vendor_lines" "$cores_ver"
   write_bundle_wrappers "$bundle_root"
 
   out_tar="${OUT_DIR}/pnix-git-${cores_ver}-${target_arch}.tar.gz"

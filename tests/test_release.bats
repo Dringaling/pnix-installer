@@ -26,9 +26,14 @@ setup() {
 	printf '# common\n' >"${CORES}/utils/common.sh"
 	printf '#!/usr/bin/env bash\necho install\n' >"${CORES}/install.sh"
 	printf 'PNIX_LANG=en\n' >"${CORES}/.pnix.config"
+	printf 'plain\tall\tname desc\n' >"${CORES}/views.tsv"
+	mkdir -p "${CORES}/libexec"
+	printf '#!/bin/sh\necho pnix-core mock\n' >"${CORES}/libexec/pnix-core"
+	chmod +x "${CORES}/libexec/pnix-core"
 	printf '# test file\n' >"${CORES}/tests/dummy.bats"
 	printf 'name: ci\n' >"${CORES}/.github/workflows/ci.yml"
 	chmod +x "${CORES}/bin/pnix-list.sh" "${CORES}/install.sh"
+	printf '/libexec/\n' >"${CORES}/.gitignore"
 
 	git init -q --object-format=sha256 -b main "$CORES"
 	git -C "$CORES" config user.name Test
@@ -516,4 +521,23 @@ EOF
 		--out "$dist2"
 	[ "$status" -eq 0 ]
 	[ "$(sha256sum "$bundle" | awk '{print $1}')" = "$(sha256sum "${dist2}/pnix-0.1.0-x86_64.tar.gz" | awk '{print $1}')" ]
+}
+
+@test "release: packages views.tsv and gitignored libexec/pnix-core into cores tarball" {
+	run bash "$BUILD_BIN" \
+		--cores-repo "$CORES" \
+		--cores-tag v0.1.0 \
+		--arch x86_64 \
+		--vendor-dir "$VENDOR" \
+		--vendor-lock "$LOCK" \
+		--out "$DIST"
+	[ "$status" -eq 0 ]
+	local tar_file="${DIST}/pnix-cores-0.1.0-x86_64.tar.gz"
+	tar -tzf "$tar_file" | grep -qx "pnix-cores-0.1.0/views.tsv"
+	tar -tzf "$tar_file" | grep -qx "pnix-cores-0.1.0/libexec/pnix-core"
+	local unpack="${BATS_TEST_TMPDIR}/unpack-core"
+	mkdir -p "$unpack"
+	tar -xzf "$tar_file" -C "$unpack"
+	[ -x "${unpack}/pnix-cores-0.1.0/libexec/pnix-core" ]
+	grep -q '^pnix_core=0.1.0 sha256=' "${unpack}/pnix-cores-0.1.0/MANIFEST"
 }
